@@ -3,6 +3,8 @@ pub mod characters;
 pub mod damage;
 pub mod macros;
 pub mod utils;
+use std::char;
+
 use crate::{
     character::{Character, CharacterStats},
     characters::baud::CharacterBaud,
@@ -11,7 +13,7 @@ use crate::{
 
 extern crate pancurses;
 
-use pancurses::{Input, endwin, initscr, noecho};
+use pancurses::{COLOR_BLACK, COLOR_PAIR, COLOR_RED, COLOR_WHITE, Input, endwin, init_color, init_pair, initscr, noecho, start_color};
 
 struct GameWindow {
     window: pancurses::Window,
@@ -40,6 +42,11 @@ impl GameWindow {
         log_text_win.scrollok(true);
 
         noecho();
+        start_color();
+        init_pair(1, COLOR_WHITE, COLOR_BLACK);
+        init_pair(2, COLOR_RED, COLOR_BLACK);
+        init_color(8, 300, 300, 300);
+        init_pair(3, 8, COLOR_BLACK);
 
         GameWindow {
             window,
@@ -67,7 +74,29 @@ impl GameWindow {
         self.log_text_win.refresh();
     }
 
-    fn input(&mut self) -> Option<String> {
+    fn process_autofill(&self, input: &str, autofill: &Vec<String>) -> String {
+        let mut out_word = "".to_string();
+        let mut curr_letters = "".to_string();
+        for character in input.chars() {
+            curr_letters.push(character);
+            for autofill_entry in autofill {
+                if autofill_entry.starts_with(&curr_letters) {
+                    out_word = String::new();
+                    let tmp_word = autofill_entry.to_string();
+                    let mut tmp_collection = "".to_string();
+                    for char in tmp_word.chars() {
+                        tmp_collection.push(char);
+                        if !input.starts_with(&tmp_collection) {
+                            out_word.push(char);
+                        }
+                    }
+                }
+            }
+        }
+        out_word
+    }
+
+    fn input(&mut self, autofill: Vec<String>) -> Option<String> {
         let mut input = String::new();
         loop {
             match self.window.getch() {
@@ -77,8 +106,11 @@ impl GameWindow {
                 Some(Input::Character(c)) => {
                     input.push(c);
                     self.input_text_win.clear();
-
                     self.input_text_win.printw(format!("> {}", &input));
+                    self.input_text_win.attron(COLOR_PAIR(3));
+                    self.input_text_win.printw(self.process_autofill(&input, &autofill));
+                    self.input_text_win.attroff(COLOR_PAIR(3));
+                    
                     self.window.mv(self.input_text_win.get_beg_y(), (&input.len()+3).try_into().unwrap());
                     self.input_text_win.refresh();
                 }
@@ -107,7 +139,7 @@ fn main() {
         game_window.draw_borders();
         game_window.log("Welcome to LithiBattleRS!");
         game_window.log("Press Enter to start...");
-        if let Some(input) = game_window.input() {
+        if let Some(input) = game_window.input(vec!["Skip Turn".to_string(), "Punch".to_string(), "Laser Gun".to_string()]) {
             if input.trim().is_empty() {
                 break;
             }
