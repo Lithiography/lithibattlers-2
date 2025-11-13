@@ -3,7 +3,6 @@ pub mod characters;
 pub mod damage;
 pub mod macros;
 pub mod utils;
-use std::char;
 
 use crate::{
     character::{Character, CharacterStats},
@@ -13,16 +12,36 @@ use crate::{
 
 extern crate pancurses;
 
+use anyhow::Error;
 use pancurses::{COLOR_BLACK, COLOR_PAIR, COLOR_RED, COLOR_WHITE, Input, endwin, init_color, init_pair, initscr, noecho, start_color};
+
+struct TextWindow {
+    background_win: pancurses::Window,
+    text_win: pancurses::Window
+}
+
+impl TextWindow {
+    fn new(main_window: &pancurses::Window, nlines: i32, ncols: i32, begy: i32, begx: i32 ) -> anyhow::Result<Self> {
+        let bgwin = main_window.subwin(nlines, ncols, begy, begx).unwrap();
+        Ok(Self {
+            background_win: bgwin,
+            text_win: main_window.subwin(nlines-2, ncols-2, begy+1, begx+1).unwrap(),
+        })
+    }
+
+    fn refresh(&self) {
+        self.background_win.refresh();
+        self.text_win.refresh();
+    }
+
+}
 
 struct GameWindow {
     window: pancurses::Window,
-    p1_win: pancurses::Window,
-    p2_win: pancurses::Window,
-    log_border_win: pancurses::Window,
-    log_text_win: pancurses::Window,
-    input_border_win: pancurses::Window,
-    input_text_win: pancurses::Window
+    p1_win: TextWindow,
+    p2_win: TextWindow,
+    log_win: TextWindow,
+    input_win: TextWindow,
 }
 
 impl GameWindow {
@@ -31,15 +50,13 @@ impl GameWindow {
         window.keypad(true);
         window.nodelay(true);
         let (win_y, win_x) = window.get_max_yx();
-        let p1_win = window.subwin(6, win_x / 2, 0, 0).unwrap();
-        let p2_win = window.subwin(6, win_x / 2, 0, win_x / 2).unwrap();
-        let log_border_win = window.subwin(win_y - 9, win_x, 6, 0).unwrap();
-        let log_text_win = window.subwin(win_y - 11, win_x-2, 7, 1).unwrap();
-        let input_border_win = window.subwin(3, win_x, win_y - 3, 0).unwrap();
-        let input_text_win = window.subwin(1, win_x-1, win_y - 2, 1).unwrap();
-        input_text_win.printw("> ");
-        window.mv(input_text_win.get_beg_y(), 3);
-        log_text_win.scrollok(true);
+        let p1_win = TextWindow::new(&window, 6, win_x/2, 0, 0).unwrap();//window.subwin(6, win_x / 2, 0, 0).unwrap();
+        let p2_win = TextWindow::new(&window, 6, win_x/2, 0, win_x/2).unwrap();//window.subwin(6, win_x / 2, 0, win_x / 2).unwrap();
+        let log_win = TextWindow::new(&window, win_y - 9, win_x, 6, 0).unwrap();
+        let input_win = TextWindow::new(&window, 3, win_x, win_y - 3, 0).unwrap();
+        input_win.text_win.printw("> ");
+        window.mv(input_win.text_win.get_beg_y(), 3);
+        log_win.text_win.scrollok(true);
 
         noecho();
         start_color();
@@ -52,10 +69,8 @@ impl GameWindow {
             window,
             p1_win,
             p2_win,
-            log_border_win,
-            log_text_win,
-            input_border_win,
-            input_text_win,
+            log_win,
+            input_win,
         }
     }
 
@@ -63,15 +78,13 @@ impl GameWindow {
         self.window.refresh();
         self.p1_win.refresh();
         self.p2_win.refresh();
-        self.log_border_win.refresh();
-        self.log_text_win.refresh();
-        self.input_border_win.refresh();
-        self.input_text_win.refresh();
+        self.log_win.refresh();
+        self.input_win.refresh();
     }
 
     fn log(&mut self, message: &str) {
-        self.log_text_win.printw(format!("{}\n", message));
-        self.log_text_win.refresh();
+        self.log_win.text_win.printw(format!("{}\n", message));
+        self.log_win.refresh();
     }
 
     fn process_autofill(&self, input: &str, autofill: &Vec<String>) -> String {
@@ -96,52 +109,82 @@ impl GameWindow {
         out_word
     }
 
+    fn draw_input(&mut self, input: &str, autofill: &str) {
+        self.redraw();
+        self.input_win.text_win.clear();
+        self.input_win.text_win.printw(format!("> {}", &input));
+        self.input_win.text_win.attron(COLOR_PAIR(3));
+        self.input_win.text_win.printw(autofill);
+        self.input_win.text_win.attroff(COLOR_PAIR(3));
+        
+        self.window.mv(self.input_win.text_win.get_beg_y(), (&input.len()+3).try_into().unwrap());
+        self.input_win.text_win.refresh();
+    }
+
     fn input(&mut self, autofill: Vec<String>) -> Option<String> {
         let mut input = String::new();
         loop {
             match self.window.getch() {
-                Some(Input::Character('\n')) => {self.window.mv(self.input_text_win.get_beg_y(), 3);
-                    self.input_text_win.mvprintw(0, 0, "> ");
+                Some(Input::Character('\n')) => {self.window.mv(self.input_win.text_win.get_beg_y(), 3);
+                    // self.input_win.text_win.mvprintw(0, 0, "> ");
                     break},
+                Some(Input::KeyBackspace) => {
+                    input = input[0..input.len()-2].to_string();
+                    let tmp_autofill = self.process_autofill(&input, &autofill);
+                    self.draw_input(&input, &tmp_autofill);
+                }
                 Some(Input::Character(c)) => {
                     input.push(c);
-                    self.input_text_win.clear();
-                    self.input_text_win.printw(format!("> {}", &input));
-                    self.input_text_win.attron(COLOR_PAIR(3));
-                    self.input_text_win.printw(self.process_autofill(&input, &autofill));
-                    self.input_text_win.attroff(COLOR_PAIR(3));
-                    
-                    self.window.mv(self.input_text_win.get_beg_y(), (&input.len()+3).try_into().unwrap());
-                    self.input_text_win.refresh();
+                    let tmp_autofill = self.process_autofill(&input, &autofill);
+                    self.draw_input(&input, &tmp_autofill);
+                }
+                Some(Input::KeyResize) => {
                 }
                 Some(_) => {}
                 None => {}
             }
         }
-        self.input_text_win.clear();
-        self.input_text_win.printw("> ");
+        // self.input_text_win.clear();
+        // self.input_text_win.printw("> ");
         Some(input)
     }
 
     fn draw_borders(&mut self) {
-        self.p1_win.border(0, 0, 0, 0, 0, 0, 0, 0);
-        self.p2_win.border(0, 0, 0, 0, 0, 0, 0, 0);
-        self.log_border_win.border(0, 0, 0, 0, 0, 0, 0, 0);
-        self.input_border_win.border(0, 0, 0, 0, 0, 0, 0, 0);
+        self.p1_win.background_win.border(0, 0, 0, 0, 0, 0, 0, 0);
+        self.p2_win.background_win.border(0, 0, 0, 0, 0, 0, 0, 0);
+        self.log_win.background_win.border(0, 0, 0, 0, 0, 0, 0, 0);
+        self.input_win.background_win.border(0, 0, 0, 0, 0, 0, 0, 0);
         self.refresh_all();
+    }
+
+    fn redraw(&mut self) {
+        // self.window = initscr();
+        // self.window.keypad(true);
+        // self.window.nodelay(true);
+        let (win_y, win_x) = self.window.get_max_yx();
+        let p1_win = TextWindow::new(&self.window, 6, win_x/2, 0, 0).unwrap();//window.subwin(6, win_x / 2, 0, 0).unwrap();
+        let p2_win = TextWindow::new(&self.window, 6, win_x/2, 0, win_x/2).unwrap();//window.subwin(6, win_x / 2, 0, win_x / 2).unwrap();
+        let log_win = TextWindow::new(&self.window, win_y - 9, win_x, 6, 0).unwrap();
+        let input_win = TextWindow::new(&self.window, 3, win_x, win_y - 3, 0).unwrap();
+        input_win.text_win.printw("> ");
+        self.window.mv(input_win.text_win.get_beg_y(), 3);
+        log_win.text_win.scrollok(true);
+        self.log_win.text_win.scrollok(true);
+        self.draw_borders();
     }
 }
 
 fn main() {
     env_logger::init();
     let mut game_window = GameWindow::new();
+    game_window.log("Welcome to LithiBattleRS!");
     loop {
         game_window.draw_borders();
-        game_window.log("Welcome to LithiBattleRS!");
-        game_window.log("Press Enter to start...");
         if let Some(input) = game_window.input(vec!["Skip Turn".to_string(), "Punch".to_string(), "Laser Gun".to_string()]) {
             if input.trim().is_empty() {
                 break;
+            } else {
+                game_window.log(&input);
             }
         }
     }
