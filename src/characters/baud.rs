@@ -119,4 +119,8 @@ impl Character for CharacterBaud {
     fn apply_effect(&mut self, status: Status) {
         self.effects.push(status);
     }
+
+    fn get_moves(&self) -> Vec<Rc<dyn crate::utils::Move>> {
+        self.moves.clone()
+    }
 }

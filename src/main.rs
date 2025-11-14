@@ -1,19 +1,24 @@
 pub mod character;
 pub mod characters;
 pub mod damage;
+pub mod logger;
 pub mod macros;
 pub mod utils;
-use std::char;
 
 use crate::{
     character::{Character, CharacterStats},
-    characters::baud::CharacterBaud,
+    characters::{baud::CharacterBaud, lithi::CharacterLithi},
     damage::{MoveResult, Status},
+    logger::LOGGER,
 };
 
 extern crate pancurses;
 
-use pancurses::{COLOR_BLACK, COLOR_PAIR, COLOR_RED, COLOR_WHITE, Input, endwin, init_color, init_pair, initscr, noecho, start_color};
+use log::info;
+use pancurses::{
+    COLOR_BLACK, COLOR_PAIR, COLOR_RED, COLOR_WHITE, Input, endwin, init_color, init_pair, initscr,
+    noecho, start_color,
+};
 
 struct GameWindow {
     window: pancurses::Window,
@@ -22,7 +27,7 @@ struct GameWindow {
     log_border_win: pancurses::Window,
     log_text_win: pancurses::Window,
     input_border_win: pancurses::Window,
-    input_text_win: pancurses::Window
+    input_text_win: pancurses::Window,
 }
 
 impl GameWindow {
@@ -34,9 +39,9 @@ impl GameWindow {
         let p1_win = window.subwin(6, win_x / 2, 0, 0).unwrap();
         let p2_win = window.subwin(6, win_x / 2, 0, win_x / 2).unwrap();
         let log_border_win = window.subwin(win_y - 9, win_x, 6, 0).unwrap();
-        let log_text_win = window.subwin(win_y - 11, win_x-2, 7, 1).unwrap();
+        let log_text_win = window.subwin(win_y - 11, win_x - 2, 7, 1).unwrap();
         let input_border_win = window.subwin(3, win_x, win_y - 3, 0).unwrap();
-        let input_text_win = window.subwin(1, win_x-1, win_y - 2, 1).unwrap();
+        let input_text_win = window.subwin(1, win_x - 1, win_y - 2, 1).unwrap();
         input_text_win.printw("> ");
         window.mv(input_text_win.get_beg_y(), 3);
         log_text_win.scrollok(true);
@@ -96,30 +101,46 @@ impl GameWindow {
         out_word
     }
 
+    fn draw_input(&mut self, input: &str, autofill: String) {
+        self.input_text_win.clear();
+        self.input_text_win.printw(format!("> {}", &input));
+        self.input_text_win.attron(COLOR_PAIR(3));
+        self.input_text_win.printw(autofill);
+        self.input_text_win.attroff(COLOR_PAIR(3));
+
+        self.window.mv(
+            self.input_text_win.get_beg_y(),
+            (&input.len() + 3).try_into().unwrap(),
+        );
+        self.input_text_win.refresh();
+        self.input_text_win.clear();
+        self.input_text_win.printw("> ");
+    }
+
     fn input(&mut self, autofill: Vec<String>) -> Option<String> {
         let mut input = String::new();
         loop {
             match self.window.getch() {
-                Some(Input::Character('\n')) => {self.window.mv(self.input_text_win.get_beg_y(), 3);
+                Some(Input::Character('\n')) => {
+                    self.window.mv(self.input_text_win.get_beg_y(), 3);
                     self.input_text_win.mvprintw(0, 0, "> ");
-                    break},
+                    break;
+                }
+                Some(Input::KeyBackspace) => {
+                    input.pop();
+                    let tmp_autofill = self.process_autofill(&input, &autofill);
+                    self.draw_input(&input, tmp_autofill);
+                }
                 Some(Input::Character(c)) => {
                     input.push(c);
-                    self.input_text_win.clear();
-                    self.input_text_win.printw(format!("> {}", &input));
-                    self.input_text_win.attron(COLOR_PAIR(3));
-                    self.input_text_win.printw(self.process_autofill(&input, &autofill));
-                    self.input_text_win.attroff(COLOR_PAIR(3));
-                    
-                    self.window.mv(self.input_text_win.get_beg_y(), (&input.len()+3).try_into().unwrap());
-                    self.input_text_win.refresh();
+                    let tmp_autofill = self.process_autofill(&input, &autofill);
+                    self.draw_input(&input, tmp_autofill);
                 }
                 Some(_) => {}
                 None => {}
             }
         }
-        self.input_text_win.clear();
-        self.input_text_win.printw("> ");
+
         Some(input)
     }
 
@@ -132,44 +153,99 @@ impl GameWindow {
     }
 }
 
-fn main() {
-    env_logger::init();
-    let mut game_window = GameWindow::new();
-    loop {
-        game_window.draw_borders();
-        game_window.log("Welcome to LithiBattleRS!");
-        game_window.log("Press Enter to start...");
-        if let Some(input) = game_window.input(vec!["Skip Turn".to_string(), "Punch".to_string(), "Laser Gun".to_string()]) {
-            if input.trim().is_empty() {
-                break;
+fn init_logger() {
+    use log::LevelFilter;
+    log::set_logger(&LOGGER)
+        .map(|()| log::set_max_level(LevelFilter::Info))
+        .expect("Failed to set global logger");
+}
+
+struct Game {
+    player1: Box<dyn Character>,
+    player2: Box<dyn Character>,
+    window: GameWindow,
+    running: bool,
+}
+
+impl Game {
+    fn new(player1: Box<dyn Character>, player2: Box<dyn Character>, window: GameWindow) -> Self {
+        Game {
+            player1,
+            player2,
+            window,
+            running: true,
+        }
+    }
+    fn flush_logger(&mut self) {
+        let buf = LOGGER.get_log();
+        if !buf.is_empty() {
+            for line in buf.lines() {
+                self.window.log(line);
             }
         }
     }
-    game_window.window.printw("Hello, world!");
-    game_window.window.refresh();
-    game_window.window.getch();
-    endwin();
 
-    let mut baud: CharacterBaud = CharacterBaud::default();
+    fn tick(&mut self) {
+        self.flush_logger();
+        self.window.draw_borders();
+        if let Some(input) = self.window.input(vec![
+            "Skip Turn".to_string(),
+            "Punch".to_string(),
+            "Laser Gun".to_string(),
+        ]) {
+            if input.trim() == "q" {
+                self.running = false;
+                return;
+            }
+            info!("You entered: {}", input);
+        }
+    }
+
+    fn main_loop(&mut self) {
+        while self.running {
+            self.tick();
+        }
+    }
+}
+
+fn main() {
+    init_logger();
+    let game_window = GameWindow::new();
+    let baud: CharacterBaud = CharacterBaud::default();
 
     let mut duab: CharacterBaud = CharacterBaud::default();
     duab.set_name("Duab".to_string());
+    info!("Welcome to LithiBattleRS!");
+    info!("Enter q to quit.");
+    info!("Enter 'Skip Turn' to skip your turn.");
+    info!("Choose your character.");
+    info!("Characters:");
+    let characters: Vec<Box<dyn Character>> = vec![
+        Box::new(CharacterLithi::default()),
+        Box::new(CharacterBaud::default()),
+    ];
+    let mut game = Game::new(Box::new(baud), Box::new(duab), game_window);
+    game.main_loop();
+    game.window.window.printw("Hello, world!");
+    game.window.window.refresh();
+    game.window.window.getch();
+    endwin();
 
-    println!("{}", duab.base_stats.health);
-    let move_ = baud.moves[0].clone();
-    let res = move_.use_move(&mut baud, &mut duab);
+    println!("{}", game.player2.get_base_stats().health);
+    let move_ = game.player1.get_moves()[0].clone();
+    let res = move_.use_move(game.player1.as_mut(), game.player2.as_mut());
     match res {
         MoveResult::Status(status) => {
-            duab.apply_effect(status);
+            game.player2.apply_effect(status);
         }
         MoveResult::Success => {}
         MoveResult::Statuses(items) => {
             for item in items {
-                duab.apply_effect(item);
+                game.player2.apply_effect(item);
             }
         }
         MoveResult::Miss => {}
     }
-    duab.consume_all();
-    println!("{}", duab.base_stats.health);
+    game.player2.consume_all();
+    println!("{}", game.player2.get_base_stats().health);
 }

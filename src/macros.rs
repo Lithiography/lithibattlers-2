@@ -17,7 +17,6 @@ macro_rules! get_and_set {
             fn [<get_ $stat>](&self) -> $type {
                 self.$stat.clone()
             }
-
             #[allow(dead_code)]
             fn [<set_ $stat>](&mut self, amount: $type) {
                 self.$stat = amount

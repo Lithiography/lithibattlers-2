@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use crate::{damage::Status, decl_get_and_set, get_and_set};
 
 pub trait Character {
@@ -8,6 +10,7 @@ pub trait Character {
     decl_get_and_set!(curr_stats, CharacterStats);
     decl_get_and_set!(base_stats, CharacterStats);
     fn apply_effect(&mut self, status: Status);
+    fn get_moves(&self) -> Vec<Rc<dyn crate::utils::Move>>;
 }
 
 #[derive(Clone, Copy)]
