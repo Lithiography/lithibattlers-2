@@ -14,7 +14,6 @@ use crate::{
 
 extern crate pancurses;
 
-use log::info;
 use pancurses::{
     COLOR_BLACK, COLOR_PAIR, COLOR_RED, COLOR_WHITE, Input, endwin, init_color, init_pair, initscr,
     noecho, start_color,
@@ -57,10 +56,8 @@ impl GameWindow {
             window,
             p1_win,
             p2_win,
-            log_border_win,
-            log_text_win,
-            input_border_win,
-            input_text_win,
+            log_win,
+            input_win,
         }
     }
 
@@ -68,15 +65,13 @@ impl GameWindow {
         self.window.refresh();
         self.p1_win.refresh();
         self.p2_win.refresh();
-        self.log_border_win.refresh();
-        self.log_text_win.refresh();
-        self.input_border_win.refresh();
-        self.input_text_win.refresh();
+        self.log_win.refresh();
+        self.input_win.refresh();
     }
 
     fn log(&mut self, message: &str) {
-        self.log_text_win.printw(format!("{}\n", message));
-        self.log_text_win.refresh();
+        self.log_win.text_win.printw(format!("{}\n", message));
+        self.log_win.refresh();
     }
 
     fn process_autofill(&self, input: &str, autofill: &Vec<String>) -> String {
@@ -101,22 +96,6 @@ impl GameWindow {
         out_word
     }
 
-    fn draw_input(&mut self, input: &str, autofill: String) {
-        self.input_text_win.clear();
-        self.input_text_win.printw(format!("> {}", &input));
-        self.input_text_win.attron(COLOR_PAIR(3));
-        self.input_text_win.printw(autofill);
-        self.input_text_win.attroff(COLOR_PAIR(3));
-
-        self.window.mv(
-            self.input_text_win.get_beg_y(),
-            (&input.len() + 3).try_into().unwrap(),
-        );
-        self.input_text_win.refresh();
-        self.input_text_win.clear();
-        self.input_text_win.printw("> ");
-    }
-
     fn input(&mut self, autofill: Vec<String>) -> Option<String> {
         let mut input = String::new();
         loop {
@@ -126,76 +105,69 @@ impl GameWindow {
                     self.input_text_win.mvprintw(0, 0, "> ");
                     break;
                 }
-                Some(Input::KeyBackspace) => {
-                    input.pop();
-                    let tmp_autofill = self.process_autofill(&input, &autofill);
-                    self.draw_input(&input, tmp_autofill);
-                }
                 Some(Input::Character(c)) => {
                     input.push(c);
-                    let tmp_autofill = self.process_autofill(&input, &autofill);
-                    self.draw_input(&input, tmp_autofill);
+                    self.input_text_win.clear();
+                    self.input_text_win.printw(format!("> {}", &input));
+                    self.input_text_win.attron(COLOR_PAIR(3));
+                    self.input_text_win
+                        .printw(self.process_autofill(&input, &autofill));
+                    self.input_text_win.attroff(COLOR_PAIR(3));
+
+                    self.window.mv(
+                        self.input_text_win.get_beg_y(),
+                        (&input.len() + 3).try_into().unwrap(),
+                    );
+                    self.input_text_win.refresh();
                 }
                 Some(_) => {}
                 None => {}
             }
         }
-
+        self.input_text_win.clear();
+        self.input_text_win.printw("> ");
         Some(input)
     }
 
     fn draw_borders(&mut self) {
-        self.p1_win.border(0, 0, 0, 0, 0, 0, 0, 0);
-        self.p2_win.border(0, 0, 0, 0, 0, 0, 0, 0);
-        self.log_border_win.border(0, 0, 0, 0, 0, 0, 0, 0);
-        self.input_border_win.border(0, 0, 0, 0, 0, 0, 0, 0);
+        self.p1_win.background_win.border(0, 0, 0, 0, 0, 0, 0, 0);
+        self.p2_win.background_win.border(0, 0, 0, 0, 0, 0, 0, 0);
+        self.log_win.background_win.border(0, 0, 0, 0, 0, 0, 0, 0);
+        self.input_win.background_win.border(0, 0, 0, 0, 0, 0, 0, 0);
         self.refresh_all();
     }
-}
 
-fn init_logger() {
-    use log::LevelFilter;
-    log::set_logger(&LOGGER)
-        .map(|()| log::set_max_level(LevelFilter::Info))
-        .expect("Failed to set global logger");
-}
-
-struct Game {
-    player1: Box<dyn Character>,
-    player2: Box<dyn Character>,
-    window: GameWindow,
-    running: bool,
-}
-
-impl Game {
-    fn new(player1: Box<dyn Character>, player2: Box<dyn Character>, window: GameWindow) -> Self {
-        Game {
-            player1,
-            player2,
-            window,
-            running: true,
-        }
+    fn redraw(&mut self) {
+        // self.window = initscr();
+        // self.window.keypad(true);
+        // self.window.nodelay(true);
+        let (win_y, win_x) = self.window.get_max_yx();
+        let p1_win = TextWindow::new(&self.window, 6, win_x / 2, 0, 0).unwrap(); //window.subwin(6, win_x / 2, 0, 0).unwrap();
+        let p2_win = TextWindow::new(&self.window, 6, win_x / 2, 0, win_x / 2).unwrap(); //window.subwin(6, win_x / 2, 0, win_x / 2).unwrap();
+        let log_win = TextWindow::new(&self.window, win_y - 9, win_x, 6, 0).unwrap();
+        let input_win = TextWindow::new(&self.window, 3, win_x, win_y - 3, 0).unwrap();
+        input_win.text_win.printw("> ");
+        self.window.mv(input_win.text_win.get_beg_y(), 3);
+        log_win.text_win.scrollok(true);
+        self.log_win.text_win.scrollok(true);
+        self.draw_borders();
     }
-    fn flush_logger(&mut self) {
-        let buf = LOGGER.get_log();
-        if !buf.is_empty() {
-            for line in buf.lines() {
-                self.window.log(line);
-            }
-        }
-    }
+}
 
-    fn tick(&mut self) {
-        self.flush_logger();
-        self.window.draw_borders();
-        if let Some(input) = self.window.input(vec![
+fn main() {
+    env_logger::init();
+    let mut game_window = GameWindow::new();
+    loop {
+        game_window.draw_borders();
+        game_window.log("Welcome to LithiBattleRS!");
+        game_window.log("Press Enter to start...");
+        if let Some(input) = game_window.input(vec![
             "Skip Turn".to_string(),
             "Punch".to_string(),
             "Laser Gun".to_string(),
         ]) {
-            if input.trim() == "q" {
-                self.running = false;
-                return;
+            if input.trim().is_empty() {
+                break;
             }
             info!("You entered: {}", input);
         }
